@@ -3,14 +3,13 @@
 按预设时间点调用 Antigravity CLI（`agy`）发一次轻量请求，提前开启个人订阅的 Gemini 5 小时额度周期。
 
 - 默认模型：`gemini-4-hydrogen-low` + `--effort low`（关闭斜杠命令/技能展开，尽量省周额度）
-- 窗口激活自动跳过：触发前先查 `agy usage --json`，若 `gemini-5h` 仍有未过期窗口则直接记录 `SKIP`，不发模型请求；查询异常时记 `WARN` 并继续发请求
 - 自动清理临时会话：每次 `agy -p` 返回 `conversation_id` 后（含失败情况）立刻删除，不污染 CLI 历史
 - 自动日志轮转：默认写入 `~/Library/Logs/cron_gemini_cycle.log`，保留最近 30 行
 
 ## 前置要求
 
 - macOS
-- 已安装 **Antigravity App** 或 **`agy` CLI**，并已完成账号登录（复用系统钥匙串登录态，无需 API Key）
+- 已安装 **Antigravity App** 或 **`agy` CLI**，并已完成账号登录（复用系统钥匙串登录态，无需 API Key）。`agy` 推荐使用官方原生安装（`curl -fsSL https://antigravity.google/cli/install.sh | bash`，装到 `~/.local/bin/agy`），避免 Homebrew Cask 升级重新写入隔离属性导致定时触发弹窗
 - 已安装 `jq`（macOS 15+ 自带；较老版本可执行 `brew install jq`）
 
 ## 安装与更新
@@ -46,11 +45,8 @@ alias t-gemini-log='~/.local/bin/cron_gemini_cycle.sh --log'
 ## 手动测试
 
 ```bash
-# 按正常逻辑执行（5h 窗口激活时跳过，过期时发 ping）
+# 直接执行一次 ping 并验证临时会话自动清理
 ~/.local/bin/cron_gemini_cycle.sh
-
-# 强制发一次真实 ping 并验证临时会话自动清理
-GEMINI_SKIP_ACTIVE_WINDOW=false ~/.local/bin/cron_gemini_cycle.sh
 
 # 通过 launchd 立即触发一次（完全模拟定时环境）
 launchctl kickstart -k "gui/$(id -u)/local.cron-gemini-cycle"
@@ -71,7 +67,6 @@ bash ./cron_gemini_cycle.sh --uninstall
 | `GEMINI_MODEL` | `gemini-4-hydrogen-low` | 调用的模型 slug |
 | `GEMINI_EFFORT` | `low` | 推理强度 |
 | `GEMINI_PROMPT` | `ping` | 触发提示词 |
-| `GEMINI_SKIP_ACTIVE_WINDOW` | `true` | `gemini-5h` 窗口已激活时是否跳过 |
 | `GEMINI_AGY_BIN` | 自动探测 | 显式指定 `agy` 路径（`--install` 会固化进 `plist`） |
 | `GEMINI_LOG_PATH` | `~/Library/Logs/cron_gemini_cycle.log` | 日志文件路径 |
 | `GEMINI_MAX_RETRIES` | `1` | 失败最大尝试次数（正整数） |

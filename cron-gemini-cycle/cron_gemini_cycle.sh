@@ -3,6 +3,7 @@
 # 本脚本通过 macOS launchd（Aqua 会话）触发，不能改回 cron：
 # 1. agy 复用 Antigravity App 写入钥匙串的登录态，cron 后台会话无权读取 Keychain。
 # 2. launchd 下 /bin/bash 无权读取 iCloud Drive，因此运行副本部署在 ~/.local/bin/cron_gemini_cycle.sh。
+# 3. agy 建议使用官方原生安装（~/.local/bin/agy），避免 Homebrew Cask 升级重新写入隔离属性导致定时触发弹窗。
 # 每次修改本脚本（含 schedules 时间点）后，必须执行：
 #   bash "<仓库>/scripts/cron_gemini_cycle.sh" --install
 # 以同步运行副本并重新生成/重载 LaunchAgent（~/Library/LaunchAgents/local.cron-gemini-cycle.plist）。
@@ -28,8 +29,6 @@ PROMPT="${GEMINI_PROMPT:-ping}"
 MAX_RETRIES="${GEMINI_MAX_RETRIES:-1}"
 RETRY_INTERVAL="${GEMINI_RETRY_INTERVAL:-5}"
 PRINT_TIMEOUT="${GEMINI_PRINT_TIMEOUT:-60}"
-SKIP_ACTIVE_WINDOW="${GEMINI_SKIP_ACTIVE_WINDOW:-true}"
-NOW_EPOCH="${GEMINI_NOW_EPOCH:-}"
 
 log_line() {
     local log_path="$1" message="$2"
@@ -281,57 +280,8 @@ show_log() {
     cat "$target_log"
 }
 
-warn_usage_failed() {
-    local log_path="$1"
-    log_line "$log_path" "WARN: usage pre-check failed, continuing with ping"
-    return 1
-}
-
-check_active_window() {
-    local agy_bin="$1" now_epoch="$2" log_path="$3"
-    local usage_out usage_rc reset_time reset_epoch
-
-    usage_out="$(mktemp)"
-    usage_rc=0
-    "$agy_bin" --no-server usage --json >"$usage_out" 2>/dev/null || usage_rc=$?
-
-    if [[ $usage_rc -ne 0 ]]; then
-        rm -f "$usage_out"
-        warn_usage_failed "$log_path"
-        return 1
-    fi
-
-    reset_time="$(jq -er '
-        select(type == "object" and .status == "SUCCESS")
-        | ([(.command.data.groups // [])[] | (.buckets // [])[] | select(type == "object" and .id == "gemini-5h")] | first) as $b
-        | if $b == null then error("missing gemini-5h bucket") else ($b.reset_time // "") end
-    ' "$usage_out" 2>/dev/null)"
-    local jq_rc=$?
-    rm -f "$usage_out"
-
-    if [[ $jq_rc -ne 0 ]]; then
-        warn_usage_failed "$log_path"
-        return 1
-    fi
-
-    [[ -n "$reset_time" ]] || return 1
-
-    reset_epoch="$(jq -rn --arg t "$reset_time" '$t | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601' 2>/dev/null || true)"
-    if [[ ! "$reset_epoch" =~ ^[0-9]+$ ]]; then
-        warn_usage_failed "$log_path"
-        return 1
-    fi
-
-    if [[ "$reset_epoch" -gt "$now_epoch" ]]; then
-        log_line "$log_path" "SKIP: gemini-5h window already active (reset_time=${reset_time})"
-        return 0
-    fi
-    return 1
-}
-
 validate_config() {
     local max_retries="$1" retry_interval="$2" print_timeout="$3"
-    local skip_active_window="$4" now_epoch="$5"
     local nonneg_num='^([0-9]+(\.[0-9]+)?|\.[0-9]+)$'
     local zero_num='^0*(\.0*)?$'
 
@@ -345,14 +295,6 @@ validate_config() {
     fi
     if [[ ! "$print_timeout" =~ $nonneg_num || "$print_timeout" =~ $zero_num ]]; then
         echo "Error: GEMINI_PRINT_TIMEOUT must be a positive number: $print_timeout" >&2
-        return 1
-    fi
-    if [[ "$skip_active_window" != "true" && "$skip_active_window" != "false" ]]; then
-        echo "Error: GEMINI_SKIP_ACTIVE_WINDOW must be true or false: $skip_active_window" >&2
-        return 1
-    fi
-    if [[ -n "$now_epoch" && ! "$now_epoch" =~ ^[0-9]+$ ]]; then
-        echo "Error: GEMINI_NOW_EPOCH must be a non-negative integer: $now_epoch" >&2
         return 1
     fi
     return 0
@@ -462,13 +404,12 @@ main() {
             ;;
     esac
 
-    validate_config "$MAX_RETRIES" "$RETRY_INTERVAL" "$PRINT_TIMEOUT" "$SKIP_ACTIVE_WINDOW" "$NOW_EPOCH" || return 1
+    validate_config "$MAX_RETRIES" "$RETRY_INTERVAL" "$PRINT_TIMEOUT" || return 1
     [[ "$action" == "dry-run" ]] && return 0
 
-    local start_time start_time_display now_epoch
+    local start_time start_time_display
     start_time="$(date +%s)"
     start_time_display="$(date "+%Y-%m-%d %H:%M:%S")"
-    now_epoch="${NOW_EPOCH:-$start_time}"
 
     mkdir -p "$(dirname "$LOG_PATH")" 2>/dev/null || true
     rotate_log "$LOG_PATH" || true
@@ -477,12 +418,6 @@ main() {
     if ! resolved_agy_bin="$(resolve_agy_bin "$AGY_BIN" "$HOME")"; then
         fail_log "$LOG_PATH" "agy binary not found: ${AGY_BIN:-agy}"
         return 1
-    fi
-
-    if [[ "$SKIP_ACTIVE_WINDOW" == true ]] && check_active_window "$resolved_agy_bin" "$now_epoch" "$LOG_PATH"; then
-        local elapsed_skip=$(( $(date +%s) - start_time ))
-        log_line "$LOG_PATH" "- \"${start_time_display}\" + ${elapsed_skip}s"
-        return 0
     fi
 
     local overall_status=1 attempt=1
